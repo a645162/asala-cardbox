@@ -127,51 +127,57 @@ Cookie 属性：`Path=/; Max-Age=31536000; SameSite=Lax`。
 
 > 进度只存在你当前浏览器的 Cookie 里：换设备 / 清浏览器数据前，记得先点「复制清单」或截图备份。
 
-## 线上部署
+## 部署
 
-- 域名：**<https://asala.konghaomin.cn>**（Cloudflare 橙云代理 + Origin 证书 `*.konghaomin.cn`）
-- 服务器：`landui`（`~/Docker/Server/asala-cardbox/`）
-- 容器：`asala-postgres`（PostgreSQL 16，数据存 named volume）+ `asala-cardbox`（应用，宿主机 `127.0.0.1:8090`）
-- nginx 站点：`~/Docker/Nginx/nginx/conf.d/asala.conf`，反代 `http://127.0.0.1:8090`
-- 密钥：数据库密码与管理员密码放在服务器上的 `.env`（`chmod 600`），**已被 `.gitignore` 排除，不会进 GitHub**
+> 作者的在线版本已下线（域名 `asala.konghaomin.cn` 不再解析）。项目本身保留，下面是自部署方式。
 
-服务器上的 `.env`：
+### Docker Compose（推荐）
+
+`deploy/` 下是一套完整的自部署编排：PostgreSQL 16 + 应用容器。
 
 ```bash
-POSTGRES_PASSWORD=<你的数据库密码>
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=<你的管理员密码>
+# 1. 构建产物（前端 Bun 构建，后端 musl 静态二进制）
+./deploy/build.sh
+
+# 2. 准备环境变量（复制后填自己的密码，.env 已在 .gitignore 中）
+cp deploy/.env.example deploy/.env
+# POSTGRES_PASSWORD=...
+# ADMIN_USERNAME=admin
+# ADMIN_PASSWORD=...
+
+# 3. 启动
+docker compose up -d --build      # 使用根目录下的 docker-compose.yml
+docker compose logs -f
 ```
+
+容器：`asala-postgres`（数据存 named volume `postgres-data`）+ `asala-cardbox`（映射 `127.0.0.1:8090`）。
 
 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 只在账号**不存在**时创建；已存在则不会覆盖你改过的密码（想重置就进后台管理里改）。
 
 `ADMIN_USERNAME` 指定的账号是**受保护管理员**：在后台里无法取消它的管理员权限，也无法删除它。其他管理员账号可以自由设为管理员或取消、删除。
 
-### 本地构建 + 一键部署
-
-```bash
-# 构建（前端 Bun + 后端 musl 静态二进制）
-./deploy/build.sh
-
-# 上传并构建镜像
-cd ~/Docker/Server/asala-cardbox
-docker compose up -d --build
-docker compose logs -f
-```
-
 镜像很轻：运行时只有 Alpine + 一个 2.9MB 的静态二进制 + 前端产物。Dockerfile 里预留了镜像站前缀 `ARG REG=docker.1ms.run`，拉不动时改这一行。
 
-### 本地跑数据库
+### 不用 Docker，直接跑
 
 ```bash
+# 起一个 PostgreSQL
 docker run -d --name asala-pg -e POSTGRES_USER=asala -e POSTGRES_PASSWORD=xxx -e POSTGRES_DB=asala -p 5432:5432 postgres:16-alpine
 
+# 前端构建（Bun）
+cd frontend && bun install && bun run build && cd ..
+
+# 后端（Rust）
 DATABASE_URL=postgres://asala:xxx@127.0.0.1:5432/asala \
 ADMIN_USERNAME=admin ADMIN_PASSWORD=admin \
 cargo run --release --manifest-path backend/Cargo.toml
 ```
 
 不设 `DATABASE_URL` 时应用会以「纯本地模式」启动：登录相关接口返回 503，其余功能（Cookie 存储）照常可用。
+
+### 反向代理（可选）
+
+用 nginx 反代 `http://127.0.0.1:8090` 即可，`deploy/` 里没有附带 nginx 配置（按自己的证书/域名环境写）。Cloudflare 橙云 + Origin 证书、Let's Encrypt 等都适用。
 
 ## JSON 导入 / 导出
 
@@ -208,10 +214,6 @@ cargo run --release --manifest-path backend/Cargo.toml
 
 - 54 张扑克牌 + 牌盒的物品名、稀有度来自游戏内图鉴与玩家攻略：红色（大王、牌盒）> 金色（小王）> 紫色（A）> 蓝色（J/Q/K）> 绿色（2–10）。界面上颜色表示花色，稀有度以牌面左下角圆点表示。
 - 牌盒获取：军需处·医疗部门可用「滑膛枪展品 + 本地特色首饰 + 燃料电池」兑换（仅仓库未拥有牌盒时可兑，30 级解锁），或局内保险箱 / 衣服口袋等容器拾取。游戏版本更新后以游戏内为准。
-
-## 线上地址
-
-**<https://asala.konghaomin.cn>**
 
 ## 参考
 
