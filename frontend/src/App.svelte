@@ -1,12 +1,14 @@
 <script>
   import { onMount } from 'svelte';
 
+  // 展示顺序：大王/小王 -> 红桃 -> 方片 -> 黑桃 -> 梅花 -> 牌盒
   const SUITS = [
-    { key: 'spade', name: '黑桃', symbol: '♠', cls: 'spade' },
+    { key: 'joker', name: '王牌', symbol: '★', cls: 'special' },
     { key: 'heart', name: '红桃', symbol: '♥', cls: 'heart' },
-    { key: 'club', name: '梅花', symbol: '♣', cls: 'club' },
     { key: 'diamond', name: '方片', symbol: '♦', cls: 'diamond' },
-    { key: 'special', name: '王牌 & 牌盒', symbol: '★', cls: 'special', note: '不参与进度' },
+    { key: 'spade', name: '黑桃', symbol: '♠', cls: 'spade' },
+    { key: 'club', name: '梅花', symbol: '♣', cls: 'club' },
+    { key: 'box', name: '牌盒', symbol: '▣', cls: 'special', note: '不参与进度' },
   ];
 
   const TIER_LABEL = { red: '红', gold: '金', purple: '紫', blue: '蓝', green: '绿' };
@@ -64,18 +66,17 @@
   let pct = $derived(total ? Math.round((count / total) * 100) : 0);
 
   function suitKey(card) {
-    return card.suit === 'joker' || card.suit === 'box' ? 'special' : card.suit;
+    return card.suit;
   }
 
   let groups = $derived(
     SUITS.map((s) => {
       const cards = catalog.filter((c) => suitKey(c) === s.key);
-      const counted = s.key === 'special' ? cards.filter((c) => c.suit !== 'box') : cards;
       return {
         ...s,
         cards: cards.map((c) => ({ ...c, owned: owned.has(c.id) })),
-        got: counted.filter((c) => owned.has(c.id)).length,
-        countTotal: counted.length,
+        got: cards.filter((c) => owned.has(c.id)).length,
+        countTotal: cards.length,
       };
     })
   );

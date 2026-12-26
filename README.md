@@ -8,7 +8,7 @@
 
 ## 特性
 
-- **54 张牌 + 牌盒全收录**：四种花色各 13 张 + 大王 / 小王，加 1 个牌盒单独标记
+- **54 张牌 + 牌盒全收录**：按 **大王 / 小王 → 红桃 → 方片 → 黑桃 → 梅花 → 牌盒** 的顺序展示（四种花色各 13 张，加 1 个牌盒单独标记）
 - **颜色跟着花色走**：红桃 / 方片为牌面红，黑桃 / 梅花为象牙白，小王金色、大王与牌盒红色；牌面左下角的小圆点表示稀有度（红：大王 / 牌盒；金：小王；紫：A；蓝：JQK；绿：2–10）
 - **点一下即记录**：点击牌面切换已收集 / 未收集，乐观更新 + 请求串行排队，不会丢点击
 - **进度只看 54 张牌**：总进度 x/54、每个花色 x/13，牌盒单独显示「已拥有 / 未拥有」
@@ -33,7 +33,7 @@
 | --- | --- |
 | 后端 | Rust · axum 0.8 · tower-http · tokio |
 | 前端 | Svelte 5（runes）· Vite 7 · Bun 作为包管理器 |
-| 存储 | 本地：Cookie `asala_progress`（7 字节位图 + 时间戳，Base64URL，Max-Age 1 年，54 位是牌 + 1 位记牌盒）<br>云端：PostgreSQL（users / sessions / card_state 三张表） |
+| 存储 | 本地：Cookie `asala_progress`（按牌 id 存，如 `v3.heart-A.spade-K.box.<时间戳>`，Max-Age 1 年）<br>云端：PostgreSQL（users / sessions / card_state 三张表） |
 
 ## 目录结构
 
@@ -115,10 +115,15 @@ cd frontend && bun run dev   # http://localhost:5173
 ### Cookie 结构
 
 ```
-asala_progress=v1.<base64url(8 字节位图)>.<unix 秒级时间戳>
+asala_progress=v3.<牌 id 用点号连接>.<unix 秒级时间戳>
+例：asala_progress=v3.heart-A.spade-K.box.1798300000
 ```
 
-位图的第 `i` 位对应 `backend/data/cards.json` 中第 `i` 张牌，所以 55 张牌只占 7 个有效字节，整个 Cookie 约 50 个字符，远低于 4KB 上限。Cookie 属性：`Path=/; Max-Age=31536000; SameSite=Lax`。
+按 **牌 id（key）** 存，不依赖卡牌顺序——调整展示顺序 / 增删顺序都不会影响已记录的进度。整套 54 张牌 + 牌盒也只占约 600 字符，远低于 4KB。
+
+> 兼容性：旧版 v1 / v2 用的是位图（位序绑定当时的 cards.json 顺序），后端仍能只读解码并映射到当前顺序，写入统一为 v3。上线迁移完成后可以删掉这段兼容代码。
+
+Cookie 属性：`Path=/; Max-Age=31536000; SameSite=Lax`。
 
 > 进度只存在你当前浏览器的 Cookie 里：换设备 / 清浏览器数据前，记得先点「复制清单」或截图备份。
 

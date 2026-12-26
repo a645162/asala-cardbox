@@ -25,6 +25,25 @@ use auth::{SESSION_COOKIE, SESSION_MAX_AGE};
 
 const COOKIE_NAME: &str = "asala_progress";
 const COOKIE_MAX_AGE: u64 = 60 * 60 * 24 * 365; // 1 year
+/// Cookie v1 的位图顺序（黑桃开始的老顺序），用于把旧 Cookie 迁移到新顺序。
+const LEGACY_V1_ORDER: [&str; 55] = [
+    "spade-A", "spade-2", "spade-3", "spade-4",
+    "spade-5", "spade-6", "spade-7", "spade-8",
+    "spade-9", "spade-10", "spade-J", "spade-Q",
+    "spade-K", "heart-A", "heart-2", "heart-3",
+    "heart-4", "heart-5", "heart-6", "heart-7",
+    "heart-8", "heart-9", "heart-10", "heart-J",
+    "heart-Q", "heart-K", "club-A", "club-2",
+    "club-3", "club-4", "club-5", "club-6",
+    "club-7", "club-8", "club-9", "club-10",
+    "club-J", "club-Q", "club-K", "diamond-A",
+    "diamond-2", "diamond-3", "diamond-4", "diamond-5",
+    "diamond-6", "diamond-7", "diamond-8", "diamond-9",
+    "diamond-10", "diamond-J", "diamond-Q", "diamond-K",
+    "joker-big", "joker-small", "box",
+];
+
+
 const CATALOG_JSON: &str = include_str!("../data/cards.json");
 
 #[derive(Clone)]
@@ -119,49 +138,89 @@ fn bits_to_ids(bits: &[bool; 64]) -> Vec<String> {
         .collect()
 }
 
-fn ids_to_bits(ids: &[String]) -> [bool; 64] {
-    let mut bits = [false; 64];
+/// 只保留合法的牌 id 并去重，保持顺序。
+fn normalize_ids<I: IntoIterator<Item = String>>(ids: I) -> Vec<String> {
+    let all = card_ids();
+    let mut out: Vec<String> = Vec::new();
     for id in ids {
-        if let Some(idx) = card_ids().iter().position(|c| c == id) {
-            bits[idx] = true;
+        if all.iter().any(|c| *c == id) && !out.contains(&id) {
+            out.push(id);
         }
     }
-    bits
+    out
 }
 
-fn bits_to_cookie(bits: &[bool; 64], ts: u64) -> String {
-    let mut bytes = [0u8; 8];
-    for (i, on) in bits.iter().enumerate() {
-        if *on {
-            bytes[i / 8] |= 1 << (i % 8);
-        }
-    }
-    let payload = URL_SAFE_NO_PAD.encode(bytes);
+/// 生成进度 Cookie。
+///
+/// 现在的格式是「按 id 存」（key 方式），和卡牌顺序无关：
+///   `asala_progress=v3.<牌id用点号连接>.<时间戳>`
+/// 例如 `asala_progress=v3.heart-A.spade-K.box.1798300000`
+///
+/// 以前用位图（v1/v2）时，位序绑定了 cards.json 的顺序，一重排就错位，
+/// 所以这里仍保留 v1/v2 位图的只读兼容解码，写入统一走 v3。
+fn ids_to_cookie(ids: &[String], ts: u64) -> String {
+    let joined = ids.join(".");
     format!(
-        "{COOKIE_NAME}=v1.{payload}.{ts}; Path=/; Max-Age={COOKIE_MAX_AGE}; SameSite=Lax"
+        "{COOKIE_NAME}=v3.{joined}.{ts}; Path=/; Max-Age={COOKIE_MAX_AGE}; SameSite=Lax"
     )
 }
 
-fn decode_cookie(raw: &str) -> ([bool; 64], Option<u64>) {
-    let mut bits = [false; 64];
-    let mut parts = raw.split('.');
-    if parts.next() != Some("v1") {
-        return (bits, None);
-    }
-    let Some(payload) = parts.next() else {
-        return (bits, None);
+/// 解析进度 Cookie，返回 (牌 id 列表, 时间戳)。
+/// 兼容旧版位图（v1/v2），新写入一律是 v3 的 id 列表。
+fn decode_cookie(raw: &str) -> (Vec<String>, Option<u64>) {
+    let mut parts = raw.split('.').collect::<Vec<_>>();
+    let Some(version) = parts.first().copied() else {
+        return (Vec::new(), None);
     };
-    let ts = parts.next().and_then(|s| s.parse::<u64>().ok());
-    let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload) else {
-        return (bits, None);
-    };
-    let total = card_ids().len().min(64);
-    for i in 0..total {
-        if let Some(byte) = bytes.get(i / 8) {
-            bits[i] = (byte >> (i % 8)) & 1 == 1;
+
+    match version {
+        // v3: key 方式，点号分隔的牌 id
+        "v3" => {
+            // 末尾是时间戳；中间都可能为空（没有收集任何牌时是 `v3..<ts>`）
+            let ts = parts
+                .last()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let ids = if parts.len() > 2 {
+                parts[1..parts.len() - 1].iter().map(|s| s.to_string()).collect()
+            } else {
+                Vec::new()
+            };
+            (normalize_ids(ids), Some(ts))
         }
+        // v1: 老位图（黑桃→红桃→梅花→方片→大王→小王→牌盒），按 id 映射到当前顺序
+        "v1" => {
+            let payload = parts.get(1).copied().unwrap_or("");
+            let ts = parts.get(2).and_then(|s| s.parse::<u64>().ok());
+            let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload) else {
+                return (Vec::new(), ts);
+            };
+            let mut ids = Vec::new();
+            for i in 0..LEGACY_V1_ORDER.len().min(64) {
+                let Some(byte) = bytes.get(i / 8) else { continue };
+                if (byte >> (i % 8)) & 1 == 1 {
+                    ids.push(LEGACY_V1_ORDER[i].to_string());
+                }
+            }
+            (normalize_ids(ids), ts)
+        }
+        // v2: 位图，位序与 cards.json 顺序一致
+        "v2" => {
+            let payload = parts.get(1).copied().unwrap_or("");
+            let ts = parts.get(2).and_then(|s| s.parse::<u64>().ok());
+            let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload) else {
+                return (Vec::new(), ts);
+            };
+            let mut bits = [false; 64];
+            for i in 0..card_ids().len().min(64) {
+                if let Some(byte) = bytes.get(i / 8) {
+                    bits[i] = (byte >> (i % 8)) & 1 == 1;
+                }
+            }
+            (bits_to_ids(&bits), ts)
+        }
+        _ => (Vec::new(), None),
     }
-    (bits, ts)
 }
 
 fn read_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -184,11 +243,11 @@ fn clear_progress_cookie() -> String {
     format!("{COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax")
 }
 
-/// 读取请求里的牌集合（Cookie 位图）。
-fn local_bits(headers: &HeaderMap) -> ([bool; 64], Option<u64>) {
+/// 读取请求里的牌集合（Cookie，按 id 存）。
+fn local_ids(headers: &HeaderMap) -> (Vec<String>, Option<u64>) {
     match read_cookie(headers, COOKIE_NAME) {
         Some(raw) => decode_cookie(&raw),
-        None => ([false; 64], None),
+        None => (Vec::new(), None),
     }
 }
 
@@ -284,8 +343,7 @@ async fn get_cards(State(state): State<AppState>) -> Json<Value> {
 // ---------------------------------------------------------------- API: state
 
 async fn get_state(State(state): State<AppState>, headers: HeaderMap) -> Json<StateResponse> {
-    let (local, ts) = local_bits(&headers);
-    let local_ids = bits_to_ids(&local);
+    let (local_ids, ts) = local_ids(&headers);
     let user = current_user(&state, &headers).await;
 
     match &user {
@@ -329,22 +387,24 @@ async fn toggle_card(
     }
 
     let user = current_user(&state, &headers).await;
-    let (mut bits, _ts) = local_bits(&headers);
+    let (mut ids, _ts) = local_ids(&headers);
 
     // 已登录时以云端为基准做切换，并同时写回 Cookie
     if let Some((uid, _, _, _)) = &user {
         let pool = state.db.as_ref().unwrap();
-        let cloud = cloud_ids(pool, *uid).await;
-        bits = ids_to_bits(&cloud);
+        ids = cloud_ids(pool, *uid).await;
     }
 
-    let idx = card_ids().iter().position(|id| *id == body.id).unwrap();
-    bits[idx] = !bits[idx];
-    let ids = bits_to_ids(&bits);
+    if let Some(pos) = ids.iter().position(|id| *id == body.id) {
+        ids.remove(pos);
+    } else {
+        ids.push(body.id.clone());
+    }
+    let ids = normalize_ids(ids);
     let new_ts = now_unix();
 
     let mut headers_out = HeaderMap::new();
-    if let Ok(v) = header::HeaderValue::from_str(&bits_to_cookie(&bits, new_ts)) {
+    if let Ok(v) = header::HeaderValue::from_str(&ids_to_cookie(&ids, new_ts)) {
         headers_out.insert(header::SET_COOKIE, v);
     }
 
@@ -386,12 +446,11 @@ async fn set_state(
     headers: HeaderMap,
     Json(body): Json<SetRequest>,
 ) -> impl IntoResponse {
-    let bits = ids_to_bits(&body.ids);
-    let ids = bits_to_ids(&bits);
+    let ids = normalize_ids(body.ids.iter().cloned());
     let ts = now_unix();
 
     let mut headers_out = HeaderMap::new();
-    if let Ok(v) = header::HeaderValue::from_str(&bits_to_cookie(&bits, ts)) {
+    if let Ok(v) = header::HeaderValue::from_str(&ids_to_cookie(&ids, ts)) {
         headers_out.insert(header::SET_COOKIE, v);
     }
 
@@ -589,8 +648,7 @@ async fn sync_to_cloud(State(state): State<AppState>, headers: HeaderMap) -> imp
             Json(json!({ "error": "请先登录" })),
         );
     };
-    let (local, _) = local_bits(&headers);
-    let ids = bits_to_ids(&local);
+    let (ids, _) = local_ids(&headers);
     if let Err(e) = cloud_save(pool, uid, &ids).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -629,11 +687,10 @@ async fn sync_from_cloud(State(state): State<AppState>, headers: HeaderMap) -> i
             Json(json!({ "error": "请先登录" })),
         );
     };
-    let ids = cloud_ids(pool, uid).await;
-    let bits = ids_to_bits(&ids);
+    let ids = normalize_ids(cloud_ids(pool, uid).await);
     let ts = now_unix();
     let mut headers_out = HeaderMap::new();
-    if let Ok(v) = header::HeaderValue::from_str(&bits_to_cookie(&bits, ts)) {
+    if let Ok(v) = header::HeaderValue::from_str(&ids_to_cookie(&ids, ts)) {
         headers_out.insert(header::SET_COOKIE, v);
     }
     (
