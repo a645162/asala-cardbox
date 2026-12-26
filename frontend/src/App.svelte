@@ -6,7 +6,7 @@
     { key: 'heart', name: '红桃', symbol: '♥', cls: 'heart' },
     { key: 'club', name: '梅花', symbol: '♣', cls: 'club' },
     { key: 'diamond', name: '方片', symbol: '♦', cls: 'diamond' },
-    { key: 'special', name: '王牌 & 牌盒', symbol: '★', cls: 'special' },
+    { key: 'special', name: '王牌 & 牌盒', symbol: '★', cls: 'special', note: '不参与进度' },
   ];
 
   const TIER_LABEL = { red: '红', gold: '金', purple: '紫', blue: '蓝', green: '绿' };
@@ -20,8 +20,9 @@
   let confirmReset = $state(false);
 
   let owned = $derived(new Set(collected));
-  let total = $derived(catalog.length);
-  let count = $derived(collected.length);
+  // 进度只统计 54 张牌，牌盒单独作为状态显示，不计入进度。
+  let total = $derived(catalog.filter((c) => c.suit !== 'box').length);
+  let count = $derived(catalog.filter((c) => c.suit !== 'box' && owned.has(c.id)).length);
   let pct = $derived(total ? Math.round((count / total) * 100) : 0);
 
   function suitKey(card) {
@@ -31,22 +32,29 @@
   let groups = $derived(
     SUITS.map((s) => {
       const cards = catalog.filter((c) => suitKey(c) === s.key);
+      const counted = s.key === 'special' ? cards.filter((c) => c.suit !== 'box') : cards;
       return {
         ...s,
         cards: cards.map((c) => ({ ...c, owned: owned.has(c.id) })),
-        got: cards.filter((c) => owned.has(c.id)).length,
+        got: counted.filter((c) => owned.has(c.id)).length,
+        countTotal: counted.length,
       };
     })
   );
 
-  let cardsTotal = $derived(catalog.filter((c) => c.suit !== 'box').length);
-  let cardsGot = $derived(catalog.filter((c) => c.suit !== 'box' && owned.has(c.id)).length);
   let boxOwned = $derived(owned.has('box'));
-  let missing = $derived(catalog.filter((c) => !owned.has(c.id)));
-  let complete = $derived(total > 0 && count === total);
+  let missing = $derived(catalog.filter((c) => c.suit !== 'box' && !owned.has(c.id)));
+  let cardsComplete = $derived(total > 0 && count === total);
 
   function shortName(c) {
     return c.suit === 'joker' || c.suit === 'box' ? c.rank : `${c.symbol}${c.rank}`;
+  }
+
+  // 缺牌清单里的颜色也跟花色走：红桃/方片红，黑桃/梅花白，大王/牌盒红，小王金
+  function chipClass(c) {
+    if (c.suit === 'heart' || c.suit === 'diamond') return 'red';
+    if (c.suit === 'spade' || c.suit === 'club') return 'ink';
+    return c.id === 'joker-small' ? 'gold' : 'red';
   }
 
   let toastTimer;
@@ -107,9 +115,10 @@
   }
 
   async function copyMissing() {
+    const boxNote = boxOwned ? '' : '（牌盒还没拿到）';
     const text = missing.length
-      ? `阿萨拉牌盒还缺 ${missing.length} 张：` + missing.map((c) => c.name).join('、')
-      : '阿萨拉牌盒已集齐！';
+      ? `阿萨拉牌还缺 ${missing.length} 张${boxNote}：` + missing.map((c) => c.name).join('、')
+      : `54 张阿萨拉牌已集齐${boxNote}！`;
     try {
       await navigator.clipboard.writeText(text);
       showToast('已复制缺牌清单');
@@ -144,7 +153,7 @@
       <div class="kicker"><span class="dot"></span> 三角洲行动 · S10 裂变赛季</div>
       <h1>阿萨拉牌盒 <span class="thin">收集记录</span></h1>
       <p class="sub">
-        54 张阿萨拉扑克牌 + 1 个牌盒，点一下牌面即可记录。进度存在浏览器 Cookie 里，不用登录。
+        记录 54 张阿萨拉扑克牌的收集进度，点一下牌面即可标记。牌盒单独标记、不计入进度。进度存在浏览器 Cookie 里，不用登录。
       </p>
     </div>
     <div class="hero-badge" aria-hidden="true">
@@ -167,8 +176,10 @@
         </div>
         <div class="progress-meta">
           <div class="meta-row">
-            <span>牌面 <b>{cardsGot}/{cardsTotal}</b></span>
-            <span>牌盒 <b class:box-yes={boxOwned}>{boxOwned ? '已拥有' : '未拥有'}</b></span>
+            <span>还缺 <b>{total - count}</b> 张</span>
+            <span class="box-flag" class:on={boxOwned}>
+              牌盒 <b>{boxOwned ? '已拥有' : '未拥有'}</b>
+            </span>
           </div>
           <div class="bar" role="progressbar" aria-valuenow={count} aria-valuemin="0" aria-valuemax={total}>
             <div class="bar-fill" style="width: {pct}%"></div>
@@ -188,24 +199,24 @@
           <div class="suit-chip {g.cls}">
             <span class="sym">{g.symbol}</span>
             <span class="nm">{g.name}</span>
-            <span class="cnt">{g.got}/{g.cards.length}</span>
+            <span class="cnt">{g.got}/{g.countTotal}</span>
           </div>
         {/each}
       </div>
 
-      {#if complete}
+      {#if cardsComplete && boxOwned}
         <div class="banner done">
           <span class="banner-icon">✦</span>
           <div>
-            <strong>整套集齐！</strong>
-            <p>54 张不重复的阿萨拉牌已全部收纳进牌盒，可以把牌盒带进局内，和队友开牌局了。</p>
+            <strong>54 张 + 牌盒，整套集齐！</strong>
+            <p>不重复的 54 张阿萨拉牌已全部收纳进牌盒，可以把牌盒带进局内，和队友开牌局了。</p>
           </div>
         </div>
-      {:else if cardsGot === cardsTotal && cardsTotal > 0}
+      {:else if cardsComplete && !boxOwned}
         <div class="banner warn">
           <span class="banner-icon">!</span>
           <div>
-            <strong>54 张牌面已齐，只差牌盒</strong>
+            <strong>54 张牌已全部集齐，只差牌盒</strong>
             <p>牌盒是红色工艺藏品，可在军需处·医疗部门用滑膛枪展品、本地特色首饰、燃料电池兑换（仅未拥有时可兑），或局内保险箱 / 衣服口袋拾取。</p>
           </div>
         </div>
@@ -230,16 +241,26 @@
       {:else}
         <div class="missing-list">
           {#each missing as c (c.id)}
-            <span class="miss-chip tier-{c.tier}">{shortName(c)}</span>
+            <span class="miss-chip {chipClass(c)}">{shortName(c)}</span>
           {/each}
         </div>
       {/if}
       <div class="legend">
-        <span><i class="lg red"></i>红 · 大王 / 牌盒</span>
-        <span><i class="lg gold"></i>金 · 小王</span>
-        <span><i class="lg purple"></i>紫 · A</span>
-        <span><i class="lg blue"></i>蓝 · J Q K</span>
-        <span><i class="lg green"></i>绿 · 2–10</span>
+        <div class="legend-row">
+          <span class="legend-label">花色</span>
+          <span><i class="lg ink"></i>黑桃 / 梅花</span>
+          <span><i class="lg red"></i>红桃 / 方片</span>
+          <span><i class="lg gold"></i>小王</span>
+          <span><i class="lg red"></i>大王 / 牌盒</span>
+        </div>
+        <div class="legend-row">
+          <span class="legend-label">牌面小圆点 · 稀有度</span>
+          <span><i class="lg red"></i>红</span>
+          <span><i class="lg gold"></i>金</span>
+          <span><i class="lg purple"></i>紫</span>
+          <span><i class="lg blue"></i>蓝</span>
+          <span><i class="lg green"></i>绿</span>
+        </div>
       </div>
     </section>
 
@@ -250,12 +271,15 @@
             <span class="suit-sym">{g.symbol}</span>
             <h2>{g.name}</h2>
           </div>
-          <span class="suit-count">{g.got} / {g.cards.length}</span>
+          <span class="suit-count">
+            {#if g.note}<em>{g.note}</em>{/if}
+            {g.got} / {g.countTotal}
+          </span>
         </div>
         <div class="card-grid">
           {#each g.cards as card (card.id)}
             <button
-              class="card tier-{card.tier} {card.owned ? 'owned' : ''}"
+              class="card suit-{card.suit} tier-{card.tier} {card.owned ? 'owned' : ''}"
               onclick={() => toggle(card)}
               aria-pressed={card.owned}
               aria-label="{card.name}，{card.owned ? '已收集' : '未收集'}"
@@ -271,6 +295,7 @@
               {/if}
               {#if card.owned}
                 <span class="check" aria-hidden="true">✓</span>
+                <span class="tier-dot tier-{card.tier}" aria-hidden="true"></span>
               {/if}
             </button>
           {/each}
@@ -279,7 +304,7 @@
     {/each}
 
     <footer class="foot">
-      <p>进度存储：浏览器 Cookie <code>asala_progress</code>（7 字节位图 + 时间戳，有效期 1 年）。换设备或清理浏览器数据前，先「复制清单」或截图备份。</p>
+      <p>进度（54 张牌）存储：浏览器 Cookie <code>asala_progress</code>（7 字节位图 + 时间戳，有效期 1 年），牌盒单独标记、不计入进度。换设备或清理浏览器数据前，先「复制清单」或截图备份。</p>
       <p>牌面稀有度与兑换方式参考游戏内数据及玩家攻略，版本更新后以游戏内为准。</p>
     </footer>
   {/if}

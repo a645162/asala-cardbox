@@ -32,9 +32,14 @@ struct AppState {
 #[serde(rename_all = "camelCase")]
 struct StateResponse {
     collected: Vec<String>,
+    /// Number of collected cards. The card box (牌盒) is NOT counted here.
     count: usize,
+    /// Total playable cards (54). The box is tracked separately via `box`.
     total: usize,
+    /// Whether all 54 cards are collected.
     complete: bool,
+    /// Whether the card box itself has been obtained.
+    box_owned: bool,
     /// Unix seconds of the last change, carried inside the cookie.
     updated_at: Option<u64>,
 }
@@ -130,12 +135,20 @@ fn bits_to_ids(bits: &[bool; 64]) -> Vec<String> {
         .collect()
 }
 
+/// A card id that is the box rather than a playable card.
+fn is_box(id: &str) -> bool {
+    id == "box"
+}
+
 fn build_response(bits: &[bool; 64], updated_at: Option<u64>) -> StateResponse {
     let collected = bits_to_ids(bits);
-    let total = card_ids().len();
+    let total = card_ids().iter().filter(|id| !is_box(id)).count();
+    let count = collected.iter().filter(|id| !is_box(id)).count();
+    let box_owned = collected.iter().any(|id| is_box(id));
     StateResponse {
-        count: collected.len(),
-        complete: total > 0 && collected.len() == total,
+        count,
+        complete: total > 0 && count == total,
+        box_owned,
         collected,
         total,
         updated_at,
