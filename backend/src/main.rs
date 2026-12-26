@@ -32,6 +32,8 @@ struct AppState {
     catalog: &'static Value,
     static_dir: PathBuf,
     db: Option<Pool>,
+    /// 由环境变量 ADMIN_USERNAME 指定的管理员：始终是管理员，不可取消权限、不可删除。
+    protected_admin: String,
 }
 
 #[derive(Serialize)]
@@ -659,12 +661,22 @@ struct AdminUser {
     is_admin: bool,
     card_count: i64,
     created_at: String,
+    /// 是否是环境变量指定的受保护管理员
+    protected: bool,
 }
 
 /// 管理员列表（仅管理员可访问）。
+/// `scope=admins`（默认）只返回管理员；`scope=users` 只返回普通用户；`scope=all` 返回全部。
+#[derive(Deserialize)]
+struct AdminUsersQuery {
+    #[serde(default)]
+    scope: String,
+}
+
 async fn admin_users(
     State(state): State<AppState>,
     headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<AdminUsersQuery>,
 ) -> impl IntoResponse {
     let Some((_, _, _, is_admin)) = current_user(&state, &headers).await else {
         return (
@@ -690,15 +702,28 @@ async fn admin_users(
             Json(json!({ "error": "数据库不可用" })),
         );
     };
-    let rows = client
-        .query(
+    let sql = match q.scope.as_str() {
+        "users" => {
             "SELECT u.id, u.username, u.is_admin,
                     (SELECT count(*)::bigint FROM card_state c WHERE c.user_id = u.id AND c.card_id <> 'box') AS card_count,
                     to_char(u.created_at, 'YYYY-MM-DD HH24:MI') AS created_at
-             FROM users u ORDER BY u.created_at DESC",
-            &[],
-        )
-        .await;
+             FROM users u WHERE u.is_admin = false ORDER BY u.created_at DESC"
+        }
+        "all" => {
+            "SELECT u.id, u.username, u.is_admin,
+                    (SELECT count(*)::bigint FROM card_state c WHERE c.user_id = u.id AND c.card_id <> 'box') AS card_count,
+                    to_char(u.created_at, 'YYYY-MM-DD HH24:MI') AS created_at
+             FROM users u ORDER BY u.is_admin DESC, u.created_at DESC"
+        }
+        // 默认只返回管理员
+        _ => {
+            "SELECT u.id, u.username, u.is_admin,
+                    (SELECT count(*)::bigint FROM card_state c WHERE c.user_id = u.id AND c.card_id <> 'box') AS card_count,
+                    to_char(u.created_at, 'YYYY-MM-DD HH24:MI') AS created_at
+             FROM users u WHERE u.is_admin = true ORDER BY u.created_at DESC"
+        }
+    };
+    let rows = client.query(sql, &[]).await;
 
     let Ok(rows) = rows else {
         return (
@@ -714,9 +739,13 @@ async fn admin_users(
             is_admin: r.get("is_admin"),
             card_count: r.get("card_count"),
             created_at: r.get("created_at"),
+            protected: r.get::<_, String>("username") == state.protected_admin,
         })
         .collect();
-    (StatusCode::OK, Json(json!({ "users": users })))
+    (
+        StatusCode::OK,
+        Json(json!({ "users": users, "scope": q.scope, "protectedAdmin": state.protected_admin })),
+    )
 }
 
 /// 读取某个用户的牌数据（管理员）。
@@ -819,24 +848,20 @@ async fn admin_delete_user(
             Json(json!({ "error": "数据库不可用" })),
         );
     };
-    // 保护：不能删除最后一个管理员，也不能删除自己
-    let admin_count: i64 = client
-        .query_one("SELECT count(*) FROM users WHERE is_admin = true", &[])
-        .await
-        .map(|r| r.get(0))
-        .unwrap_or(0);
-    let target_is_admin: bool = client
-        .query_opt("SELECT is_admin FROM users WHERE id = $1", &[&user_id])
+    // 环境变量指定的受保护管理员不可删除
+    let target_name: Option<String> = client
+        .query_opt("SELECT username FROM users WHERE id = $1", &[&user_id])
         .await
         .ok()
         .flatten()
-        .map(|r| r.get("is_admin"))
-        .unwrap_or(false);
-    if target_is_admin && admin_count <= 1 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "不能删除最后一个管理员" })),
-        );
+        .map(|r| r.get("username"));
+    if let Some(name) = &target_name {
+        if *name == state.protected_admin {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("{name} 是环境变量指定的管理员，不能删除") })),
+            );
+        }
     }
     match client
         .execute("DELETE FROM users WHERE id = $1", &[&user_id])
@@ -945,24 +970,18 @@ async fn admin_set_admin(
             Json(json!({ "error": "数据库不可用" })),
         );
     };
-    if !make_admin {
-        // 取消权限时不能摘掉最后一个管理员
-        let admin_count: i64 = client
-            .query_one("SELECT count(*) FROM users WHERE is_admin = true", &[])
-            .await
-            .map(|r| r.get(0))
-            .unwrap_or(0);
-        let target_is_admin: bool = client
-            .query_opt("SELECT is_admin FROM users WHERE id = $1", &[&user_id])
-            .await
-            .ok()
-            .flatten()
-            .map(|r| r.get("is_admin"))
-            .unwrap_or(false);
-        if target_is_admin && admin_count <= 1 {
+    // 环境变量指定的管理员始终保持管理员权限
+    let target_name: Option<String> = client
+        .query_opt("SELECT username FROM users WHERE id = $1", &[&user_id])
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get("username"));
+    if let Some(name) = &target_name {
+        if *name == state.protected_admin && !make_admin {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "不能取消最后一个管理员" })),
+                Json(json!({ "error": format!("{name} 是环境变量指定的管理员，不能取消管理员权限") })),
             );
         }
     }
@@ -1112,10 +1131,12 @@ async fn main() {
         });
     }
 
+    let protected_admin = std::env::var("ADMIN_USERNAME").unwrap_or_else(|_| "admin".into());
     let state = AppState {
         catalog: catalog_snapshot(),
         static_dir: find_static_dir(),
         db,
+        protected_admin,
     };
     let index = state.static_dir.join("index.html");
     println!(

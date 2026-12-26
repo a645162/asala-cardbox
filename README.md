@@ -17,8 +17,10 @@
 - **整套集齐提示**：54 张牌齐了但没牌盒时，会提示牌盒的兑换 / 拾取方式；都有则出完成提示
 - **登录 / 注册 + 云端存储**：PostgreSQL 存用户与牌数据，换设备登录同一账号自动同步
 - **本地 + 云端双轨**：不登录也能用（进度存 Cookie）；登录后写云端。两边不一致时会弹提示让你选一份为准
-- **管理员后台**：管理员可查看所有用户、清空 / 删除用户、重置密码、增减管理员权限
+- **管理员后台**：分「管理员 / 普通用户 / 全部」三个范围查询；可查看用户牌数据、清空 / 删除用户、重置密码、增减管理员权限
+- **默认只列管理员**：后台打开时只查管理员，点「普通用户」标签才会去查普通用户
 - **管理员账号可改**：`ADMIN_USERNAME` / `ADMIN_PASSWORD` 环境变量，Docker 部署时在 `.env` 里改
+- **受保护管理员**：`ADMIN_USERNAME` 指定的账号始终是管理员，**不能取消管理员权限、不能删除**（其他管理员不受此限制，可以自由增删）
 - **Rust 后端 + Svelte 前端**：后端单个二进制同时提供 API 和静态页面
 
 ## 功能截图
@@ -98,7 +100,7 @@ cd frontend && bun run dev   # http://localhost:5173
 | POST | `/api/auth/password` | 修改密码 `{ oldPassword, newPassword }`，其他设备会话失效 |
 | POST | `/api/sync/to-cloud` | 用本地进度覆盖云端 |
 | POST | `/api/sync/from-cloud` | 用云端进度覆盖本地 |
-| GET | `/api/admin/users` | 管理员：用户列表 |
+| GET | `/api/admin/users` | 管理员：用户列表。`?scope=admins`（默认，只返回管理员）/ `users`（只返回普通用户）/ `all`（全部） |
 | GET | `/api/admin/stats` | 管理员：站点统计 |
 | GET | `/api/admin/users/{id}/cards` | 管理员：查看某用户的牌数据 |
 | POST | `/api/admin/users/{id}/reset` | 管理员：清空某用户进度 |
@@ -137,6 +139,8 @@ ADMIN_PASSWORD=<你的管理员密码>
 ```
 
 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 只在账号**不存在**时创建；已存在则不会覆盖你改过的密码（想重置就进后台管理里改）。
+
+`ADMIN_USERNAME` 指定的账号是**受保护管理员**：在后台里无法取消它的管理员权限，也无法删除它。其他管理员账号可以自由设为管理员或取消、删除。
 
 ### 本地构建 + 一键部署
 

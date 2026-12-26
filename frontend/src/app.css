@@ -1804,3 +1804,46 @@ body {
   border-radius: 4px;
   color: #4b5563;
 }
+
+/* ---------- 后台：范围切换 ---------- */
+.scope-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+
+.scope-tab {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.scope-tab:hover {
+  color: var(--text);
+}
+
+.scope-tab.on {
+  background: #ffffff;
+  color: var(--text);
+  box-shadow: 0 2px 8px -4px rgba(31, 41, 55, 0.4);
+}
+
+.u-badge.locked {
+  background: #1f2937;
+}
+
+.u-badge.locked::before {
+  content: '🔒 ';
+  font-size: 9px;
+}

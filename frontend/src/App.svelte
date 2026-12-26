@@ -43,6 +43,9 @@
   let showAdmin = $state(false);
   let adminStats = $state(null);
   let adminUsers = $state([]);
+  let adminScope = $state('admins'); // admins | users | all
+  let usersLoaded = $state(false);
+  let protectedAdmin = $state('');
   let adminLoading = $state(false);
   let adminErr = $state('');
   let adminDetail = $state(null); // { userId, username, collected }
@@ -366,18 +369,34 @@
     }
   }
 
-  async function loadAdmin() {
+  async function loadAdmin(scope = adminScope) {
     adminLoading = true;
     adminErr = '';
     try {
-      const [st, us] = await Promise.all([api('/api/admin/stats'), api('/api/admin/users')]);
+      const st = await api('/api/admin/stats');
       adminStats = st;
-      adminUsers = us.users || [];
+      // 只有切到普通用户 / 全部时才去查普通用户，默认只查管理员
+      if (scope === 'admins') {
+        const us = await api('/api/admin/users?scope=admins');
+        adminUsers = us.users || [];
+        protectedAdmin = us.protectedAdmin || protectedAdmin;
+        usersLoaded = false;
+      } else {
+        const us = await api(`/api/admin/users?scope=${scope}`);
+        adminUsers = us.users || [];
+        protectedAdmin = us.protectedAdmin || protectedAdmin;
+        usersLoaded = true;
+      }
     } catch (e) {
       adminErr = e.message;
     } finally {
       adminLoading = false;
     }
+  }
+
+  async function switchAdminScope(scope) {
+    adminScope = scope;
+    await loadAdmin(scope);
   }
 
   async function adminViewCards(u) {
@@ -394,7 +413,7 @@
     try {
       await api(`/api/admin/users/${u.id}/reset`, { method: 'POST' });
       showToast(`已清空 ${u.username} 的进度`);
-      await loadAdmin();
+      await loadAdmin(adminScope);
       if (adminDetail?.userId === u.id) adminDetail = null;
     } catch (e) {
       showToast(e.message);
@@ -406,7 +425,7 @@
     try {
       await api(`/api/admin/users/${u.id}/delete`, { method: 'POST' });
       showToast(`已删除 ${u.username}`);
-      await loadAdmin();
+      await loadAdmin(adminScope);
     } catch (e) {
       showToast(e.message);
     }
@@ -416,7 +435,7 @@
     try {
       await api(`/api/admin/users/${u.id}/admin`, { method: 'POST', body: JSON.stringify({ isAdmin: makeAdmin }) });
       showToast(makeAdmin ? `${u.username} 已设为管理员` : `已取消 ${u.username} 的管理员权限`);
-      await loadAdmin();
+      await loadAdmin(adminScope);
     } catch (e) {
       showToast(e.message);
     }
@@ -578,7 +597,7 @@
       <div class="account-actions">
         {#if user}
           {#if isAdmin}
-            <button class="btn primary" onclick={() => { showAdmin = true; loadAdmin(); }}>后台管理</button>
+            <button class="btn primary" onclick={() => { showAdmin = true; adminScope = 'admins'; loadAdmin('admins'); }}>后台管理</button>
           {/if}
           <button class="btn ghost" onclick={() => { pwErr = ''; pwOk = ''; showNewPw = false; pwModalOpen = true; }}>修改密码</button>
           <button class="btn ghost" onclick={doLogout}>退出登录</button>
@@ -780,11 +799,23 @@
 
         {#if adminErr}<p class="form-err">{adminErr}</p>{/if}
 
+        <div class="scope-tabs">
+          <button class="scope-tab {adminScope === 'admins' ? 'on' : ''}" onclick={() => switchAdminScope('admins')}>
+            管理员
+          </button>
+          <button class="scope-tab {adminScope === 'users' ? 'on' : ''}" onclick={() => switchAdminScope('users')}>
+            普通用户
+          </button>
+          <button class="scope-tab {adminScope === 'all' ? 'on' : ''}" onclick={() => switchAdminScope('all')}>
+            全部
+          </button>
+        </div>
+
         <div class="admin-users">
           {#if adminLoading}
             <p class="admin-empty">加载中…</p>
           {:else if adminUsers.length === 0}
-            <p class="admin-empty">还没有用户</p>
+            <p class="admin-empty">{adminScope === 'admins' ? '没有管理员' : '没有普通用户'}</p>
           {:else}
             <table class="admin-table">
               <thead>
@@ -801,6 +832,7 @@
                     <td>
                       <span class="u-name">{u.username}</span>
                       {#if u.isAdmin}<span class="u-badge">管理员</span>{/if}
+                      {#if u.protected}<span class="u-badge locked" title="环境变量 ADMIN_USERNAME 指定的管理员，受保护">锁定</span>{/if}
                     </td>
                     <td class="num">{u.cardCount}/54</td>
                     <td class="dim-tx">{u.createdAt}</td>
@@ -809,12 +841,16 @@
                         <button class="mini" onclick={() => adminViewCards(u)}>查看</button>
                         <button class="mini" onclick={() => { adminPwTarget = u; adminPwValue = ''; }}>改密</button>
                         {#if u.isAdmin}
-                          <button class="mini" onclick={() => adminSetAdmin(u, false)}>取消管理</button>
+                          {#if !u.protected}
+                            <button class="mini" onclick={() => adminSetAdmin(u, false)}>取消管理</button>
+                          {/if}
                         {:else}
                           <button class="mini" onclick={() => adminSetAdmin(u, true)}>设为管理</button>
                         {/if}
                         <button class="mini warn" onclick={() => adminResetUser(u)}>清空</button>
-                        <button class="mini danger" onclick={() => adminDeleteUser(u)}>删除</button>
+                        {#if !u.protected}
+                          <button class="mini danger" onclick={() => adminDeleteUser(u)}>删除</button>
+                        {/if}
                       </div>
                     </td>
                   </tr>
