@@ -13,6 +13,7 @@
 - **点一下即记录**：点击牌面切换已收集 / 未收集，乐观更新 + 请求串行排队，不会丢点击
 - **进度只看 54 张牌**：总进度 x/54、每个花色 x/13，牌盒单独显示「已拥有 / 未拥有」
 - **缺牌清单**：自动汇总未收集的牌，一键复制发给队友
+- **JSON 导入 / 导出**：导出成带格式标识的 JSON 文件备份进度，支持「覆盖导入」和「合并导入」两种模式
 - **整套集齐提示**：54 张牌齐了但没牌盒时，会提示牌盒的兑换 / 拾取方式；都有则出完成提示
 - **登录 / 注册 + 云端存储**：PostgreSQL 存用户与牌数据，换设备登录同一账号自动同步
 - **本地 + 云端双轨**：不登录也能用（进度存 Cookie）；登录后写云端。两边不一致时会弹提示让你选一份为准
@@ -89,6 +90,7 @@ cd frontend && bun run dev   # http://localhost:5173
 | POST | `/api/toggle` | `{ "id": "spade-A" }` 切换一张牌的收集状态，并通过 `Set-Cookie` 写回 |
 | POST | `/api/set` | `{ "ids": ["spade-A", ...] }` 批量覆盖（导入用） |
 | POST | `/api/reset` | 清空进度（Max-Age=0），已登录时同时清空云端 |
+| POST | `/api/set` | 批量设置牌集合 `{ ids: [...] }`，导入用 |
 | POST | `/api/auth/register` | 注册并自动登录 `{ username, password }` |
 | POST | `/api/auth/login` | 登录 `{ username, password }` |
 | POST | `/api/auth/logout` | 注销当前会话 |
@@ -161,6 +163,37 @@ cargo run --release --manifest-path backend/Cargo.toml
 ```
 
 不设 `DATABASE_URL` 时应用会以「纯本地模式」启动：登录相关接口返回 503，其余功能（Cookie 存储）照常可用。
+
+## JSON 导入 / 导出
+
+导出得到一个 JSON 文件：
+
+```json
+{
+  "format": "asala-cardbox/v1",
+  "exportedAt": "2026-12-27T01:24:33.433Z",
+  "user": "admin",
+  "total": 55,
+  "cardsTotal": 54,
+  "collected": ["spade-A", "heart-7", "diamond-K"],
+  "boxOwned": false,
+  "collectedWithBox": ["spade-A", "heart-7", "diamond-K"]
+}
+```
+
+导入时字段很宽容，以下写法都能识别：
+
+```json
+{ "collected": ["spade-A", "heart-10"], "boxOwned": true }
+{ "collectedWithBox": ["spade-A", "box"] }
+{ "cards": ["spade-A"] }
+["spade-A", "heart-10"]
+```
+
+- **覆盖导入**：用文件里的牌完全替换当前进度
+- **合并导入**：把文件里的牌加入当前进度，已有牌保留
+
+牌 id 规则见下文；无效的 id 会被自动忽略。
 
 ## 数据说明
 

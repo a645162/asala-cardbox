@@ -30,8 +30,10 @@
   let authPass = $state('');
   let authErr = $state('');
   let authBusy = $state(false);
-  let showPw = $state(false);
-  let showPw2 = $state(false);
+  // 三个互相独立的开关：登录框显示密码 / 修改密码弹窗是否打开 / 修改密码框显示密码
+  let showAuthPw = $state(false);
+  let pwModalOpen = $state(false);
+  let showNewPw = $state(false);
   let pwOld = $state('');
   let pwNew = $state('');
   let pwErr = $state('');
@@ -46,8 +48,13 @@
   let adminDetail = $state(null); // { userId, username, collected }
   let adminPwTarget = $state(null);
   let adminPwValue = $state('');
+  let importText = $state('');
+  let showImport = $state(false);
+  let importErr = $state('');
+  let importMode = $state('replace'); // replace | merge
 
   let owned = $derived(new Set(collected));
+  let cardIdSet = $derived(new Set(catalog.map((c) => c.id)));
   // 进度只统计 54 张牌，牌盒单独作为状态显示，不计入进度。
   let total = $derived(catalog.filter((c) => c.suit !== 'box').length);
   let count = $derived(catalog.filter((c) => c.suit !== 'box' && owned.has(c.id)).length);
@@ -244,6 +251,118 @@
       showToast('云端进度已同步到本地');
     } catch (e) {
       showToast(e.message);
+    }
+  }
+
+  // ---------- JSON 导出 / 导入 ----------
+  const EXPORT_FORMAT = 'asala-cardbox/v1';
+
+  function exportJson() {
+    const data = {
+      format: EXPORT_FORMAT,
+      exportedAt: new Date().toISOString(),
+      user: user ?? null,
+      total: catalog.length,
+      cardsTotal: total,
+      collected: collected.filter((id) => id !== 'box'),
+      boxOwned: owned.has('box'),
+      collectedWithBox: collected,
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    a.href = url;
+    a.download = `asala-cardbox-${user ?? 'local'}-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('已导出 JSON 文件');
+  }
+
+  function exportToClipboard() {
+    const data = {
+      format: EXPORT_FORMAT,
+      exportedAt: new Date().toISOString(),
+      user: user ?? null,
+      collected: collected.filter((id) => id !== 'box'),
+      boxOwned: owned.has('box'),
+      collectedWithBox: collected,
+    };
+    navigator.clipboard
+      .writeText(JSON.stringify(data, null, 2))
+      .then(() => showToast('已复制 JSON 到剪贴板'))
+      .catch(() => showToast('复制失败，请改用下载文件'));
+  }
+
+  async function applyImport(data, mode) {
+    // 兼容多种字段名，尽量宽容
+    const raw =
+      data.collectedWithBox ??
+      data.collected ??
+      data.cards ??
+      data.ids ??
+      (Array.isArray(data) ? data : []);
+    const ids = (Array.isArray(raw) ? raw : [])
+      .map((x) => (typeof x === 'string' ? x : x && (x.id || x.cardId)))
+      .filter((x) => typeof x === 'string' && cardIdSet.has(x));
+
+    if (ids.length === 0 && !data.boxOwned && !data.hasBox) {
+      throw new Error('文件里没有识别到任何有效的牌 id');
+    }
+
+    const set = new Set(ids);
+    if (data.boxOwned || data.hasBox || set.has('box')) set.add('box');
+
+    if (mode === 'merge') {
+      for (const id of set) collected = [...collected, id];
+      collected = [...new Set(collected)];
+    } else {
+      collected = [...set];
+    }
+
+    const body = JSON.stringify({ ids: collected });
+    const res = await fetch('/api/set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    if (!res.ok) throw new Error('保存失败');
+    const st = await res.json();
+    collected = st.collected;
+    showToast(mode === 'merge' ? `已合并导入 ${set.size} 张` : `已导入 ${set.size} 张`);
+  }
+
+  async function doImportText() {
+    importErr = '';
+    try {
+      const data = JSON.parse(importText);
+      await applyImport(data, importMode);
+      showImport = false;
+      importText = '';
+    } catch (e) {
+      importErr = e.message || 'JSON 解析失败';
+    }
+  }
+
+  async function onImportFile(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    importErr = '';
+    try {
+      const text = await file.text();
+      importText = text;
+      const data = JSON.parse(text);
+      await applyImport(data, importMode);
+      showImport = false;
+      importText = '';
+    } catch (err) {
+      importErr = err.message || '读取文件失败';
+    } finally {
+      e.target.value = '';
     }
   }
 
@@ -461,7 +580,7 @@
           {#if isAdmin}
             <button class="btn primary" onclick={() => { showAdmin = true; loadAdmin(); }}>后台管理</button>
           {/if}
-          <button class="btn ghost" onclick={() => { pwErr = ''; pwOk = ''; showPw = true; }}>修改密码</button>
+          <button class="btn ghost" onclick={() => { pwErr = ''; pwOk = ''; showNewPw = false; pwModalOpen = true; }}>修改密码</button>
           <button class="btn ghost" onclick={doLogout}>退出登录</button>
         {:else}
           <button class="btn primary" onclick={() => { authMode = 'login'; authErr = ''; showAuth = true; }}>登录 / 注册</button>
@@ -493,6 +612,8 @@
         </div>
         <div class="missing-actions">
           <button class="btn ghost" onclick={copyMissing}>复制清单</button>
+          <button class="btn ghost" onclick={exportJson}>导出 JSON</button>
+          <button class="btn ghost" onclick={() => { importErr = ''; importText = ''; showImport = true; }}>导入 JSON</button>
           {#if confirmReset}
             <button class="btn danger" onclick={reset}>确认清空</button>
             <button class="btn ghost" onclick={() => (confirmReset = false)}>取消</button>
@@ -593,11 +714,11 @@
         </label>
         <label class="field">
           <span>密码</span>
-          <input type={showPw ? 'text' : 'password'} bind:value={authPass} autocomplete={authMode === 'login' ? 'current-password' : 'new-password'} placeholder="至少 6 位" />
+          <input type={showAuthPw ? 'text' : 'password'} bind:value={authPass} autocomplete={authMode === 'login' ? 'current-password' : 'new-password'} placeholder="至少 6 位" />
         </label>
 
         <label class="chk">
-          <input type="checkbox" bind:checked={showPw} />
+          <input type="checkbox" bind:checked={showAuthPw} />
           <span>显示密码</span>
         </label>
 
@@ -613,23 +734,23 @@
     </div>
   {/if}
 
-  {#if showPw}
-    <div class="modal-mask" role="presentation" onclick={() => (showPw = false)}>
+  {#if pwModalOpen}
+    <div class="modal-mask" role="presentation" onclick={() => (pwModalOpen = false)}>
       <div class="modal" role="dialog" aria-modal="true" aria-label="修改密码" onclick={(e) => e.stopPropagation()}>
         <div class="modal-head">
           <h3>修改密码</h3>
-          <button class="modal-x" onclick={() => (showPw = false)} aria-label="关闭">×</button>
+          <button class="modal-x" onclick={() => (pwModalOpen = false)} aria-label="关闭">×</button>
         </div>
         <label class="field">
           <span>原密码</span>
-          <input type={showPw2 ? 'text' : 'password'} bind:value={pwOld} autocomplete="current-password" />
+          <input type={showNewPw ? 'text' : 'password'} bind:value={pwOld} autocomplete="current-password" />
         </label>
         <label class="field">
           <span>新密码</span>
-          <input type={showPw2 ? 'text' : 'password'} bind:value={pwNew} autocomplete="new-password" placeholder="至少 6 位" />
+          <input type={showNewPw ? 'text' : 'password'} bind:value={pwNew} autocomplete="new-password" placeholder="至少 6 位" />
         </label>
         <label class="chk">
-          <input type="checkbox" bind:checked={showPw2} />
+          <input type="checkbox" bind:checked={showNewPw} />
           <span>显示密码</span>
         </label>
         {#if pwErr}<p class="form-err">{pwErr}</p>{/if}
@@ -732,6 +853,52 @@
             <button class="btn primary wide" onclick={() => adminResetPassword(adminPwTarget)}>确认重置</button>
           </div>
         {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if showImport}
+    <div class="modal-mask" role="presentation" onclick={() => (showImport = false)}>
+      <div class="modal" role="dialog" aria-modal="true" aria-label="导入 JSON" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h3>导入 JSON</h3>
+          <button class="modal-x" onclick={() => (showImport = false)} aria-label="关闭">×</button>
+        </div>
+
+        <div class="tabs">
+          <button class="tab {importMode === 'replace' ? 'on' : ''}" onclick={() => (importMode = 'replace')}>覆盖导入</button>
+          <button class="tab {importMode === 'merge' ? 'on' : ''}" onclick={() => (importMode = 'merge')}>合并导入</button>
+        </div>
+        <p class="form-note" style="margin: -6px 0 12px">
+          {importMode === 'replace'
+            ? '覆盖：用文件里的牌完全替换当前进度'
+            : '合并：把文件里的牌加入当前进度，已有牌保留'}
+        </p>
+
+        <label class="btn primary wide io-btn">
+          选择 JSON 文件
+          <input type="file" accept="application/json,.json" onchange={onImportFile} hidden />
+        </label>
+
+        <label class="field" style="margin-top: 12px">
+          <span>或直接粘贴 JSON 内容</span>
+          <textarea
+            class="io-area"
+            rows="7"
+            bind:value={importText}
+            placeholder={'{\n  "collected": ["spade-A", "heart-10"],\n  "boxOwned": false\n}'}
+          ></textarea>
+        </label>
+
+        {#if importErr}<p class="form-err">{importErr}</p>{/if}
+
+        <div class="io-row">
+          <button class="btn ghost" onclick={() => { showImport = false; importErr = ''; }}>取消</button>
+          <button class="btn primary" onclick={doImportText} disabled={!importText.trim()}>导入粘贴内容</button>
+        </div>
+        <p class="form-note">
+          支持本站导出的 <code>asala-cardbox/v1</code> 格式，也兼容只含牌 id 数组的简单文件。
+        </p>
       </div>
     </div>
   {/if}
