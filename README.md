@@ -6,8 +6,6 @@
 
 > 进度只统计 **54 张牌**；牌盒单独标记（已拥有 / 未拥有），不占进度。
 
-![preview](docs/preview.png)
-
 ## 特性
 
 - **54 张牌 + 牌盒全收录**：四种花色各 13 张 + 大王 / 小王，加 1 个牌盒单独标记
@@ -16,16 +14,23 @@
 - **进度只看 54 张牌**：总进度 x/54、每个花色 x/13，牌盒单独显示「已拥有 / 未拥有」
 - **缺牌清单**：自动汇总未收集的牌，一键复制发给队友
 - **整套集齐提示**：54 张牌齐了但没牌盒时，会提示牌盒的兑换 / 拾取方式；都有则出完成提示
-- **进度存在 Cookie 里**：不登录、无数据库，刷新 / 重开浏览器进度都在
+- **登录 / 注册 + 云端存储**：PostgreSQL 存用户与牌数据，换设备登录同一账号自动同步
+- **本地 + 云端双轨**：不登录也能用（进度存 Cookie）；登录后写云端。两边不一致时会弹提示让你选一份为准
+- **管理员后台**：管理员可查看所有用户、清空 / 删除用户、重置密码、增减管理员权限
+- **管理员账号可改**：`ADMIN_USERNAME` / `ADMIN_PASSWORD` 环境变量，Docker 部署时在 `.env` 里改
 - **Rust 后端 + Svelte 前端**：后端单个二进制同时提供 API 和静态页面
+
+## 功能截图
+
+![preview](docs/preview.png)
 
 ## 技术栈
 
 | 层 | 技术 |
 | --- | --- |
 | 后端 | Rust · axum 0.8 · tower-http · tokio |
-| 前端 | Svelte 5（runes）· Vite 7 |
-| 存储 | 浏览器 Cookie `asala_progress`（7 字节位图 + 时间戳，Base64URL 编码，Max-Age 1 年；其中 54 位是牌，1 位单独记牌盒） |
+| 前端 | Svelte 5（runes）· Vite 7 · Bun 作为包管理器 |
+| 存储 | 本地：Cookie `asala_progress`（7 字节位图 + 时间戳，Base64URL，Max-Age 1 年，54 位是牌 + 1 位记牌盒）<br>云端：PostgreSQL（users / sessions / card_state 三张表） |
 
 ## 目录结构
 
@@ -47,13 +52,13 @@ asala-cardbox/
 
 ## 运行
 
-需要 Rust（stable）和 Node.js 20+。
+需要 Rust（stable）和 [Bun](https://bun.sh/)（本项目统一用 Bun，不用 npm）。
 
 ```bash
 # 1. 构建前端（产物在 frontend/dist）
 cd frontend
-npm install
-npm run build
+bun install
+bun run build
 
 # 2. 构建并启动后端（默认 http://localhost:8080，同时托管前端页面）
 cd ../backend
@@ -72,7 +77,7 @@ cargo run --release
 前端开发模式（热更新，`/api` 自动代理到 8080）：
 
 ```bash
-cd frontend && npm run dev   # http://localhost:5173
+cd frontend && bun run dev   # http://localhost:5173
 ```
 
 ## API
@@ -83,7 +88,21 @@ cd frontend && npm run dev   # http://localhost:5173
 | GET | `/api/state` | 读取当前 Cookie 中的收集进度，返回 `count` / `total`（只含 54 张牌）、`complete`、`boxOwned` 与完整 `collected` 列表 |
 | POST | `/api/toggle` | `{ "id": "spade-A" }` 切换一张牌的收集状态，并通过 `Set-Cookie` 写回 |
 | POST | `/api/set` | `{ "ids": ["spade-A", ...] }` 批量覆盖（导入用） |
-| POST | `/api/reset` | 清空进度（Max-Age=0） |
+| POST | `/api/reset` | 清空进度（Max-Age=0），已登录时同时清空云端 |
+| POST | `/api/auth/register` | 注册并自动登录 `{ username, password }` |
+| POST | `/api/auth/login` | 登录 `{ username, password }` |
+| POST | `/api/auth/logout` | 注销当前会话 |
+| GET | `/api/auth/me` | 当前登录用户与管理员标记 |
+| POST | `/api/auth/password` | 修改密码 `{ oldPassword, newPassword }`，其他设备会话失效 |
+| POST | `/api/sync/to-cloud` | 用本地进度覆盖云端 |
+| POST | `/api/sync/from-cloud` | 用云端进度覆盖本地 |
+| GET | `/api/admin/users` | 管理员：用户列表 |
+| GET | `/api/admin/stats` | 管理员：站点统计 |
+| GET | `/api/admin/users/{id}/cards` | 管理员：查看某用户的牌数据 |
+| POST | `/api/admin/users/{id}/reset` | 管理员：清空某用户进度 |
+| POST | `/api/admin/users/{id}/delete` | 管理员：删除某用户 |
+| POST | `/api/admin/users/{id}/password` | 管理员：重置某用户密码 `{ password }` |
+| POST | `/api/admin/users/{id}/admin` | 管理员：设置管理员权限 `{ isAdmin }` |
 
 牌 id 规则：`{suit}-{rank}`，如 `spade-A`、`heart-10`、`club-Q`、`diamond-2`；特殊牌 `joker-big`、`joker-small`、`box`（牌盒）。
 
@@ -99,10 +118,58 @@ asala_progress=v1.<base64url(8 字节位图)>.<unix 秒级时间戳>
 
 > 进度只存在你当前浏览器的 Cookie 里：换设备 / 清浏览器数据前，记得先点「复制清单」或截图备份。
 
+## 线上部署
+
+- 域名：**<https://asala.konghaomin.cn>**（Cloudflare 橙云代理 + Origin 证书 `*.konghaomin.cn`）
+- 服务器：`landui`（`~/Docker/Server/asala-cardbox/`）
+- 容器：`asala-postgres`（PostgreSQL 16，数据存 named volume）+ `asala-cardbox`（应用，宿主机 `127.0.0.1:8090`）
+- nginx 站点：`~/Docker/Nginx/nginx/conf.d/asala.conf`，反代 `http://127.0.0.1:8090`
+- 密钥：数据库密码与管理员密码放在服务器上的 `.env`（`chmod 600`），**已被 `.gitignore` 排除，不会进 GitHub**
+
+服务器上的 `.env`：
+
+```bash
+POSTGRES_PASSWORD=<你的数据库密码>
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=<你的管理员密码>
+```
+
+`ADMIN_USERNAME` / `ADMIN_PASSWORD` 只在账号**不存在**时创建；已存在则不会覆盖你改过的密码（想重置就进后台管理里改）。
+
+### 本地构建 + 一键部署
+
+```bash
+# 构建（前端 Bun + 后端 musl 静态二进制）
+./deploy/build.sh
+
+# 上传并构建镜像
+cd ~/Docker/Server/asala-cardbox
+docker compose up -d --build
+docker compose logs -f
+```
+
+镜像很轻：运行时只有 Alpine + 一个 2.9MB 的静态二进制 + 前端产物。Dockerfile 里预留了镜像站前缀 `ARG REG=docker.1ms.run`，拉不动时改这一行。
+
+### 本地跑数据库
+
+```bash
+docker run -d --name asala-pg -e POSTGRES_USER=asala -e POSTGRES_PASSWORD=xxx -e POSTGRES_DB=asala -p 5432:5432 postgres:16-alpine
+
+DATABASE_URL=postgres://asala:xxx@127.0.0.1:5432/asala \
+ADMIN_USERNAME=admin ADMIN_PASSWORD=admin \
+cargo run --release --manifest-path backend/Cargo.toml
+```
+
+不设 `DATABASE_URL` 时应用会以「纯本地模式」启动：登录相关接口返回 503，其余功能（Cookie 存储）照常可用。
+
 ## 数据说明
 
 - 54 张扑克牌 + 牌盒的物品名、稀有度来自游戏内图鉴与玩家攻略：红色（大王、牌盒）> 金色（小王）> 紫色（A）> 蓝色（J/Q/K）> 绿色（2–10）。界面上颜色表示花色，稀有度以牌面左下角圆点表示。
 - 牌盒获取：军需处·医疗部门可用「滑膛枪展品 + 本地特色首饰 + 燃料电池」兑换（仅仓库未拥有牌盒时可兑，30 级解锁），或局内保险箱 / 衣服口袋等容器拾取。游戏版本更新后以游戏内为准。
+
+## 线上地址
+
+**<https://asala.konghaomin.cn>**
 
 ## 参考
 

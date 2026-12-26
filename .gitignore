@@ -2,10 +2,16 @@
 backend/target/
 **/*.rs.bk
 
-# Node
+# Node / Bun
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+
+# 部署密钥（绝不入库）
+deploy/.env
+.env
+*.env
+!*.env.example
 
 # OS / editor
 .DS_Store

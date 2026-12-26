@@ -1,0 +1,14 @@
+services:
+  asala-cardbox:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    image: asala-cardbox:latest
+    container_name: asala-cardbox
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      PORT: "8080"
+      STATIC_DIR: /app/dist
+      TZ: Asia/Shanghai

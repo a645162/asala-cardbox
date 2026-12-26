@@ -19,6 +19,34 @@
   let toast = $state('');
   let confirmReset = $state(false);
 
+  // ---- 登录 / 账号 ----
+  let user = $state(null);
+  let source = $state('local');
+  let cloudDiffers = $state(false);
+  let cloudCount = $state(0);
+  let showAuth = $state(false);
+  let authMode = $state('login'); // login | register
+  let authUser = $state('');
+  let authPass = $state('');
+  let authErr = $state('');
+  let authBusy = $state(false);
+  let showPw = $state(false);
+  let showPw2 = $state(false);
+  let pwOld = $state('');
+  let pwNew = $state('');
+  let pwErr = $state('');
+  let pwOk = $state('');
+  let cloudEnabled = $state(false);
+  let isAdmin = $state(false);
+  let showAdmin = $state(false);
+  let adminStats = $state(null);
+  let adminUsers = $state([]);
+  let adminLoading = $state(false);
+  let adminErr = $state('');
+  let adminDetail = $state(null); // { userId, username, collected }
+  let adminPwTarget = $state(null);
+  let adminPwValue = $state('');
+
   let owned = $derived(new Set(collected));
   // 进度只统计 54 张牌，牌盒单独作为状态显示，不计入进度。
   let total = $derived(catalog.filter((c) => c.suit !== 'box').length);
@@ -45,6 +73,8 @@
   let boxOwned = $derived(owned.has('box'));
   let missing = $derived(catalog.filter((c) => c.suit !== 'box' && !owned.has(c.id)));
   let cardsComplete = $derived(total > 0 && count === total);
+  let missingCount = $derived(missing.length);
+  let localIds = $state([]);
 
   function shortName(c) {
     return c.suit === 'joker' || c.suit === 'box' ? c.rank : `${c.symbol}${c.rank}`;
@@ -94,6 +124,11 @@
       if (!res.ok) throw new Error('bad status');
       const data = await res.json();
       collected = data.collected;
+      source = data.source || 'local';
+      user = data.user ?? null;
+      isAdmin = !!data.isAdmin;
+      cloudDiffers = !!data.cloudDiffers;
+      cloudCount = (data.cloudCollected || []).filter((id) => id !== 'box').length;
       lastSaved = new Date();
     } catch (e) {
       loadError = '无法连接后端服务，请确认 Rust 后端已启动（默认 :8080）';
@@ -127,6 +162,163 @@
     }
   }
 
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      headers: { 'Content-Type': 'application/json' },
+      ...opts,
+    });
+    let data = {};
+    try {
+      data = await res.json();
+    } catch (e) {
+      data = {};
+    }
+    if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
+    return data;
+  }
+
+  async function submitAuth() {
+    authErr = '';
+    authBusy = true;
+    try {
+      const path = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+      const data = await api(path, { method: 'POST', body: JSON.stringify({ username: authUser, password: authPass }) });
+      user = data.user;
+      isAdmin = !!data.isAdmin;
+      showAuth = false;
+      authPass = '';
+      showToast(authMode === 'login' ? `欢迎回来，${data.user}` : `注册成功，已自动登录：${data.user}`);
+      await refresh();
+    } catch (e) {
+      authErr = e.message;
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function doLogout() {
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+    } catch (e) {
+      /* 忽略 */
+    }
+    user = null;
+    cloudDiffers = false;
+    showToast('已退出登录');
+    await refresh();
+  }
+
+  async function submitPassword() {
+    pwErr = '';
+    pwOk = '';
+    try {
+      await api('/api/auth/password', {
+        method: 'POST',
+        body: JSON.stringify({ oldPassword: pwOld, newPassword: pwNew }),
+      });
+      pwOk = '密码已修改，其他设备的登录已失效';
+      pwOld = '';
+      pwNew = '';
+    } catch (e) {
+      pwErr = e.message;
+    }
+  }
+
+  async function syncToCloud() {
+    try {
+      const data = await api('/api/sync/to-cloud', { method: 'POST' });
+      collected = data.collected;
+      cloudDiffers = false;
+      showToast('本地进度已上传到云端');
+      await refresh();
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  async function syncFromCloud() {
+    try {
+      const data = await api('/api/sync/from-cloud', { method: 'POST' });
+      collected = data.collected;
+      cloudDiffers = false;
+      showToast('云端进度已同步到本地');
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  async function loadAdmin() {
+    adminLoading = true;
+    adminErr = '';
+    try {
+      const [st, us] = await Promise.all([api('/api/admin/stats'), api('/api/admin/users')]);
+      adminStats = st;
+      adminUsers = us.users || [];
+    } catch (e) {
+      adminErr = e.message;
+    } finally {
+      adminLoading = false;
+    }
+  }
+
+  async function adminViewCards(u) {
+    try {
+      const d = await api(`/api/admin/users/${u.id}/cards`);
+      adminDetail = d;
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  async function adminResetUser(u) {
+    if (!confirm(`确定清空「${u.username}」的全部牌数据？`)) return;
+    try {
+      await api(`/api/admin/users/${u.id}/reset`, { method: 'POST' });
+      showToast(`已清空 ${u.username} 的进度`);
+      await loadAdmin();
+      if (adminDetail?.userId === u.id) adminDetail = null;
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  async function adminDeleteUser(u) {
+    if (!confirm(`确定删除用户「${u.username}」？该用户的牌数据会一并删除。`)) return;
+    try {
+      await api(`/api/admin/users/${u.id}/delete`, { method: 'POST' });
+      showToast(`已删除 ${u.username}`);
+      await loadAdmin();
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  async function adminSetAdmin(u, makeAdmin) {
+    try {
+      await api(`/api/admin/users/${u.id}/admin`, { method: 'POST', body: JSON.stringify({ isAdmin: makeAdmin }) });
+      showToast(makeAdmin ? `${u.username} 已设为管理员` : `已取消 ${u.username} 的管理员权限`);
+      await loadAdmin();
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  async function adminResetPassword(u) {
+    const pwd = adminPwValue;
+    if (!pwd || pwd.length < 6) {
+      showToast('密码至少 6 位');
+      return;
+    }
+    try {
+      await api(`/api/admin/users/${u.id}/password`, { method: 'POST', body: JSON.stringify({ password: pwd }) });
+      showToast(`已重置 ${u.username} 的密码`);
+      adminPwTarget = null;
+      adminPwValue = '';
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
   onMount(async () => {
     try {
       const [cRes, sRes] = await Promise.all([fetch('/api/cards'), fetch('/api/state')]);
@@ -135,6 +327,11 @@
       const st = await sRes.json();
       catalog = cat.cards;
       collected = st.collected;
+      source = st.source || 'local';
+      user = st.user ?? null;
+      isAdmin = !!st.isAdmin;
+      cloudDiffers = !!st.cloudDiffers;
+      cloudCount = (st.cloudCollected || []).filter((id) => id !== 'box').length;
     } catch (e) {
       loadError = '无法连接后端服务，请确认 Rust 后端已启动（默认 :8080）';
     } finally {
@@ -156,10 +353,28 @@
         记录 54 张阿萨拉扑克牌的收集进度，点一下牌面即可标记。牌盒单独标记、不计入进度。进度存在浏览器 Cookie 里，不用登录。
       </p>
     </div>
-    <div class="hero-badge" aria-hidden="true">
-      <span class="badge-corner tl">A</span>
-      <span class="badge-suit">♠</span>
-      <span class="badge-corner br">A</span>
+    <div class="hero-side">
+      <div class="hero-links">
+        <a class="hero-link" href="https://github.com/a645162/asala-cardbox" target="_blank" rel="noopener noreferrer">
+          <span class="link-ic">★</span>
+          <span class="link-tx">
+            <b>GitHub 源码</b>
+            <i>a645162/asala-cardbox</i>
+          </span>
+        </a>
+        <a class="hero-link" href="https://asala.konghaomin.cn" target="_blank" rel="noopener noreferrer">
+          <span class="link-ic">◆</span>
+          <span class="link-tx">
+            <b>本站地址</b>
+            <i>asala.konghaomin.cn</i>
+          </span>
+        </a>
+      </div>
+      <div class="hero-badge" aria-hidden="true">
+        <span class="badge-corner tl">A</span>
+        <span class="badge-suit">♠</span>
+        <span class="badge-corner br">A</span>
+      </div>
     </div>
   </header>
 
@@ -223,9 +438,59 @@
       {/if}
     </section>
 
+    <section class="panel account">
+      <div class="account-left">
+        {#if user}
+          <span class="avatar">{user.slice(0, 1).toUpperCase()}</span>
+          <div class="account-tx">
+            <b>{user}</b>
+            <i class="src-tag {source}">
+              {source === 'cloud' ? '云端存储 · PostgreSQL' : '本地存储 · Cookie'}
+            </i>
+          </div>
+        {:else}
+          <span class="avatar guest">?</span>
+          <div class="account-tx">
+            <b>未登录</b>
+            <i class="src-tag local">本地存储 · Cookie（换设备会丢）</i>
+          </div>
+        {/if}
+      </div>
+      <div class="account-actions">
+        {#if user}
+          {#if isAdmin}
+            <button class="btn primary" onclick={() => { showAdmin = true; loadAdmin(); }}>后台管理</button>
+          {/if}
+          <button class="btn ghost" onclick={() => { pwErr = ''; pwOk = ''; showPw = true; }}>修改密码</button>
+          <button class="btn ghost" onclick={doLogout}>退出登录</button>
+        {:else}
+          <button class="btn primary" onclick={() => { authMode = 'login'; authErr = ''; showAuth = true; }}>登录 / 注册</button>
+        {/if}
+      </div>
+    </section>
+
+    {#if user && cloudDiffers}
+      <section class="panel conflict">
+        <div class="conflict-tx">
+          <strong>本地与云端进度不一致</strong>
+          <p>本地 <b>{count}</b> 张，云端 <b>{cloudCount}</b> 张。选一份作为准：</p>
+        </div>
+        <div class="conflict-actions">
+          <button class="btn primary" onclick={syncToCloud}>用本地覆盖云端</button>
+          <button class="btn ghost" onclick={syncFromCloud}>用云端覆盖本地</button>
+        </div>
+      </section>
+    {/if}
+
     <section class="panel missing">
       <div class="missing-head">
-        <h2>缺牌清单</h2>
+        <div class="missing-title">
+          <span class="missing-badge">{missingCount}</span>
+          <div class="missing-tt">
+            <h2>缺牌清单</h2>
+            <p class="missing-sub">还差 {missingCount} 张没收集，跑图时专挑这些</p>
+          </div>
+        </div>
         <div class="missing-actions">
           <button class="btn ghost" onclick={copyMissing}>复制清单</button>
           {#if confirmReset}
@@ -241,7 +506,7 @@
       {:else}
         <div class="missing-list">
           {#each missing as c (c.id)}
-            <span class="miss-chip {chipClass(c)}">{shortName(c)}</span>
+            <span class="miss-chip {chipClass(c)}" title={c.name}>{shortName(c)}</span>
           {/each}
         </div>
       {/if}
@@ -307,6 +572,168 @@
       <p>进度（54 张牌）存储：浏览器 Cookie <code>asala_progress</code>（7 字节位图 + 时间戳，有效期 1 年），牌盒单独标记、不计入进度。换设备或清理浏览器数据前，先「复制清单」或截图备份。</p>
       <p>牌面稀有度与兑换方式参考游戏内数据及玩家攻略，版本更新后以游戏内为准。</p>
     </footer>
+  {/if}
+
+  {#if showAuth}
+    <div class="modal-mask" role="presentation" onclick={() => (showAuth = false)}>
+      <div class="modal" role="dialog" aria-modal="true" aria-label="账号" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h3>{authMode === 'login' ? '登录' : '注册'}</h3>
+          <button class="modal-x" onclick={() => (showAuth = false)} aria-label="关闭">×</button>
+        </div>
+
+        <div class="tabs">
+          <button class="tab {authMode === 'login' ? 'on' : ''}" onclick={() => { authMode = 'login'; authErr = ''; }}>登录</button>
+          <button class="tab {authMode === 'register' ? 'on' : ''}" onclick={() => { authMode = 'register'; authErr = ''; }}>注册</button>
+        </div>
+
+        <label class="field">
+          <span>用户名</span>
+          <input type="text" bind:value={authUser} autocomplete="username" placeholder="2–32 位字符" />
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input type={showPw ? 'text' : 'password'} bind:value={authPass} autocomplete={authMode === 'login' ? 'current-password' : 'new-password'} placeholder="至少 6 位" />
+        </label>
+
+        <label class="chk">
+          <input type="checkbox" bind:checked={showPw} />
+          <span>显示密码</span>
+        </label>
+
+        {#if authErr}<p class="form-err">{authErr}</p>{/if}
+
+        <button class="btn primary wide" disabled={authBusy} onclick={submitAuth}>
+          {authBusy ? '处理中…' : authMode === 'login' ? '登录' : '注册并登录'}
+        </button>
+        <p class="form-note">
+          登录后进度存到服务器 PostgreSQL，换设备登录同一账号自动同步；不登录则只存在本机 Cookie。
+        </p>
+      </div>
+    </div>
+  {/if}
+
+  {#if showPw}
+    <div class="modal-mask" role="presentation" onclick={() => (showPw = false)}>
+      <div class="modal" role="dialog" aria-modal="true" aria-label="修改密码" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h3>修改密码</h3>
+          <button class="modal-x" onclick={() => (showPw = false)} aria-label="关闭">×</button>
+        </div>
+        <label class="field">
+          <span>原密码</span>
+          <input type={showPw2 ? 'text' : 'password'} bind:value={pwOld} autocomplete="current-password" />
+        </label>
+        <label class="field">
+          <span>新密码</span>
+          <input type={showPw2 ? 'text' : 'password'} bind:value={pwNew} autocomplete="new-password" placeholder="至少 6 位" />
+        </label>
+        <label class="chk">
+          <input type="checkbox" bind:checked={showPw2} />
+          <span>显示密码</span>
+        </label>
+        {#if pwErr}<p class="form-err">{pwErr}</p>{/if}
+        {#if pwOk}<p class="form-ok">{pwOk}</p>{/if}
+        <button class="btn primary wide" onclick={submitPassword}>确认修改</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if showAdmin}
+    <div class="modal-mask admin-mask" role="presentation" onclick={() => (showAdmin = false)}>
+      <div class="modal admin-modal" role="dialog" aria-modal="true" aria-label="后台管理" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-head">
+          <h3>后台管理</h3>
+          <button class="modal-x" onclick={() => (showAdmin = false)} aria-label="关闭">×</button>
+        </div>
+
+        {#if adminStats}
+          <div class="stat-row">
+            <div class="stat"><b>{adminStats.users}</b><i>用户</i></div>
+            <div class="stat"><b>{adminStats.admins}</b><i>管理员</i></div>
+            <div class="stat"><b>{adminStats.sessions}</b><i>在线会话</i></div>
+            <div class="stat"><b>{adminStats.cardRows}</b><i>牌记录</i></div>
+            <div class="stat hl"><b>{adminStats.completed}</b><i>已集齐</i></div>
+          </div>
+        {/if}
+
+        {#if adminErr}<p class="form-err">{adminErr}</p>{/if}
+
+        <div class="admin-users">
+          {#if adminLoading}
+            <p class="admin-empty">加载中…</p>
+          {:else if adminUsers.length === 0}
+            <p class="admin-empty">还没有用户</p>
+          {:else}
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>用户</th>
+                  <th>牌数</th>
+                  <th>注册时间</th>
+                  <th class="ta-r">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each adminUsers as u (u.id)}
+                  <tr>
+                    <td>
+                      <span class="u-name">{u.username}</span>
+                      {#if u.isAdmin}<span class="u-badge">管理员</span>{/if}
+                    </td>
+                    <td class="num">{u.cardCount}/54</td>
+                    <td class="dim-tx">{u.createdAt}</td>
+                    <td class="ta-r">
+                      <div class="row-acts">
+                        <button class="mini" onclick={() => adminViewCards(u)}>查看</button>
+                        <button class="mini" onclick={() => { adminPwTarget = u; adminPwValue = ''; }}>改密</button>
+                        {#if u.isAdmin}
+                          <button class="mini" onclick={() => adminSetAdmin(u, false)}>取消管理</button>
+                        {:else}
+                          <button class="mini" onclick={() => adminSetAdmin(u, true)}>设为管理</button>
+                        {/if}
+                        <button class="mini warn" onclick={() => adminResetUser(u)}>清空</button>
+                        <button class="mini danger" onclick={() => adminDeleteUser(u)}>删除</button>
+                      </div>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
+        </div>
+
+        {#if adminDetail}
+          <div class="admin-detail">
+            <div class="admin-detail-head">
+              <strong>{adminDetail.username} 的牌数据</strong>
+              <button class="modal-x" onclick={() => (adminDetail = null)} aria-label="关闭">×</button>
+            </div>
+            <div class="detail-chips">
+              {#if adminDetail.collected.length === 0}
+                <p class="admin-empty">该用户还没有牌数据</p>
+              {:else}
+                {#each adminDetail.collected as cid (cid)}
+                  <span class="mini-chip">{cid}</span>
+                {/each}
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+        {#if adminPwTarget}
+          <div class="admin-detail">
+            <div class="admin-detail-head">
+              <strong>重置「{adminPwTarget.username}」的密码</strong>
+              <button class="modal-x" onclick={() => (adminPwTarget = null)} aria-label="关闭">×</button>
+            </div>
+            <input class="detail-input" type="text" bind:value={adminPwValue} placeholder="新密码，至少 6 位" />
+            <p class="form-note">重置后该用户的所有登录会话都会失效。</p>
+            <button class="btn primary wide" onclick={() => adminResetPassword(adminPwTarget)}>确认重置</button>
+          </div>
+        {/if}
+      </div>
+    </div>
   {/if}
 
   {#if toast}

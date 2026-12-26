@@ -11,6 +11,11 @@ tower-http = { version = "0.6", features = ["fs", "trace"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
+argon2 = "0.5"
+getrandom = "0.2"
+rand_core = { version = "0.6", features = ["getrandom"] }
+tokio-postgres = "0.7"
+deadpool-postgres = "0.14"
 
 [profile.release]
 opt-level = 3
